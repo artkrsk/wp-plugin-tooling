@@ -2,7 +2,6 @@ import { execSync } from 'node:child_process'
 import {
   copyFileSync,
   cpSync,
-  createWriteStream,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -12,7 +11,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import path from 'node:path'
-import { ZipArchive } from 'archiver'
+import { zipSync } from 'fflate'
 import { deriveAutoloaderSuffix } from './config.js'
 import { buildJs, bundleOverrides } from './js.js'
 import { log } from './log.js'
@@ -93,6 +92,7 @@ export async function buildRelease(ctx) {
       const src = path.join(ctx.paths.vendor, 'composer', file)
       if (existsSync(src)) copyFileSync(src, path.join(staging, 'vendor/composer', file))
     }
+    dropDevPackages(path.join(staging, 'vendor/composer/installed.php'))
   } else {
     cpSync(ctx.paths.vendor, path.join(staging, 'vendor'), { recursive: true, filter: notHidden })
   }
@@ -111,7 +111,7 @@ export async function buildRelease(ctx) {
   log.info('Generating optimized autoloader in staging…')
   execSync('composer dump-autoload --optimize --no-dev', { cwd: staging, stdio: 'inherit' })
 
-  await zipDirectory(staging, zip, slug)
+  zipDirectory(staging, zip, slug)
   assertRelease(ctx)
   const size = (statSync(zip).size / 1024).toFixed(0)
   log.success(`Release ready: ${zip} (${size} KB)`)
@@ -119,6 +119,21 @@ export async function buildRelease(ctx) {
   if (ctx.paths.devTarget) {
     mirrorToDevTarget(ctx)
   }
+}
+
+// Composer's InstalledVersions requires this file and reads it for every autoloader in the
+// process, so it has to ship, and what it lists counts as installed for the whole site.
+// dump-autoload never rewrites it. Edited as text: evaluating it would resolve its __DIR__ paths.
+function dropDevPackages(file) {
+  const trimmed = readFileSync(file, 'utf8')
+    .replace(/^ {8}'[^']+' => array\(\n(?: {12}.*\n)*? {8}\),\n/gm, (entry) =>
+      entry.includes("'dev_requirement' => true") ? '' : entry
+    )
+    .replace("'dev' => true", "'dev' => false")
+  if (trimmed.includes("'dev_requirement' => true")) {
+    throw new Error(`Development packages left in ${file} — did Composer change its format?`)
+  }
+  writeFileSync(file, trimmed)
 }
 
 // Same in-place emptying as staging (the consumer may be watching or bind-mounting the dir).
@@ -136,17 +151,21 @@ function mirrorToDevTarget(ctx) {
 // Staging lives across builds (emptied in place, see buildRelease), so macOS can
 // drop .DS_Store into it at any moment — filter hidden entries at the zip boundary
 function zipDirectory(dir, zipPath, rootName) {
-  return new Promise((resolve, reject) => {
-    const output = createWriteStream(zipPath)
-    const archive = new ZipArchive()
-    output.on('close', resolve)
-    archive.on('error', reject)
-    archive.pipe(output)
-    archive.directory(dir, rootName, (entry) =>
-      path.basename(entry.name).startsWith('.') ? false : entry
-    )
-    archive.finalize().catch(reject)
-  })
+  const entries = {}
+  for (const entry of readdirSync(dir, { recursive: true }).map(String)) {
+    if (path.basename(entry).startsWith('.')) continue
+    const file = path.join(dir, entry)
+    const stat = statSync(file)
+    const isDir = stat.isDirectory()
+    // os 3 = Unix: the upper 16 bits of attrs are the file mode, the lower the DOS
+    // directory/archive flag
+    const attrs = (stat.mode << 16) | (isDir ? 0x10 : 0x20)
+    entries[`${rootName}/${entry}${isDir ? '/' : ''}`] = [
+      isDir ? new Uint8Array() : readFileSync(file),
+      { os: 3, attrs, mtime: stat.mtime, level: isDir ? 0 : 6 }
+    ]
+  }
+  writeFileSync(zipPath, zipSync(entries))
 }
 
 function assertRelease(ctx) {
