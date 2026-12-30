@@ -2,7 +2,7 @@
 
 The shared build runner, release tooling, and config bases for Arts WordPress plugins. Extracted from the per-repo `build/` directories that eight plugins carried as drifting copies — this package is the single source of truth, and repos keep only a `project.config.js`.
 
-Verified against the originals with byte-parity builds: with the legacy autoloader suffix pinned, the zips this package produces are byte-identical to the old per-repo runners' output (cursor-follower, horizontal-scroll, and header archetypes).
+Verified against the originals when it was extracted: with the legacy autoloader suffix pinned, its zips were byte-identical to the old per-repo runners' output (cursor-follower, horizontal-scroll, and header archetypes).
 
 ## Install
 
